@@ -7,9 +7,12 @@
  *   .playmp4 / .playvideo <name>   -> MP4 straight away
  *   .ytmp3 / .yta <YouTube link>   -> MP3 from a link (link required)
  *
- * Download routes, tried in order (first success wins):
- *   1) yt-dlp            2) yt-dlp (tv_embedded client)
- *   3) yt-dlp (web_embedded client)   4) Invidious public instances (no key)
+ * Spotify track links work too (.play https://open.spotify.com/track/...), MP3 only.
+ *
+ * Download routes for audio, tried in order (first success wins):
+ *   0) Spotify via api.delirius.online (finds the track on Spotify, then downloads it)
+ *   1) other APIs   2) yt-dlp (3 client variants)   3) Invidious   4) remaining APIs
+ * Video (MP4) uses yt-dlp, then Invidious.
  *
  * No API keys are used or needed.
  *
@@ -322,12 +325,75 @@ async function viaApis(url, kind, only = null, attempts = 1, skip = []) {
     throw new Error(errs.join('; '));
 }
 
+/* ───────────────────────────── Spotify (Delirius API) ─────────────────────────────
+ * GET /download/spotifydl?url=<spotify track link>
+ *   -> { status:true, data:{ title, author, image, download } }
+ * `download` is a short-lived signed link (about 1 hour), so it is used right away.
+ * Audio only. For song names we first look up the Spotify link with /search/spotify.
+ */
+const DELIRIUS = 'https://api.delirius.online';
+const SPOTIFY_TRACK = /open\.spotify\.com\/(?:intl-[a-z]+\/)?track\/([A-Za-z0-9]{22})/i;
+const spotifyId = (u) => SPOTIFY_TRACK.exec(String(u || ''))?.[1] || null;
+
+async function spotifyInfo(trackUrl) {
+    const j = await getJson(`${DELIRIUS}/download/spotifydl?url=${encodeURIComponent(trackUrl)}`, {}, 60000);
+    const d = j?.data;
+    if (!j?.status || !d?.download || !/^https?:\/\//i.test(d.download)) throw new Error('spotify api: no download link');
+    return { title: d.title || 'Spotify track', author: d.author || '', image: d.image || '', download: d.download };
+}
+
+const words = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9À-￿ ]+/g, ' ').split(/\s+/).filter(w => w.length > 2);
+
+// Turn a YouTube title into a good Spotify search query ("TWICE "X" (Official M/V)" -> "TWICE X")
+function searchQueryFor(meta) {
+    const t = String(meta.title || '')
+        .replace(/[\(\[\{][^\)\]\}]*[\)\]\}]/g, ' ')
+        .replace(/\b(official|music video|lyric video|lyrics?|m\/v|mv|audio|video|hd|4k|visualizer)\b/gi, ' ')
+        .replace(/\s+/g, ' ').trim();
+    const a = String(meta.author || '').replace(/\b(vevo|official|topic|- topic)\b/gi, '').trim();
+    return (a && !t.toLowerCase().includes(a.toLowerCase()) ? `${t} ${a}` : t).slice(0, 120);
+}
+
+async function spotifySearch(meta) {
+    const q = searchQueryFor(meta);
+    if (!q) throw new Error('empty search');
+    const j = await getJson(`${DELIRIUS}/search/spotify?q=${encodeURIComponent(q)}&limit=10`, {}, 30000);
+    const items = [j?.data, j?.result, j?.data?.results, j?.results].find(Array.isArray) || [];
+    const tracks = items.map(i => ({ url: i?.url || i?.link || i?.external_urls?.spotify, title: i?.title || i?.name || '' }))
+        .filter(i => spotifyId(i.url));
+    if (!tracks.length) throw new Error('spotify search: no results');
+    // prefer a result whose title shares a word with the YouTube title, so we never send the wrong song
+    const yt = words(meta.title);
+    const hit = tracks.find(t => words(t.title).some(w => yt.includes(w)));
+    if (!hit) throw new Error('spotify search: no matching title');
+    return hit.url;
+}
+
+async function viaSpotify(meta = {}) {
+    const trackUrl = meta.spotifyUrl || await spotifySearch(meta);
+    const info = await spotifyInfo(trackUrl);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'popkid-play-'));
+    try {
+        const file = path.join(dir, 'audio.mp3');
+        await fetchTo(info.download, file);
+        const head = fs.readFileSync(file).subarray(0, 64).toString('utf8').toLowerCase();
+        if (head.includes('<!doctype') || head.includes('<html') || head.startsWith('{')) throw new Error('got a web page instead of audio');
+        return { file, dir, via: 'spotify', title: info.author ? `${info.title} - ${info.author}` : info.title };
+    } catch (e) { rm(dir); throw e; }
+}
+
 /* ───────────────────────────── search + metadata ───────────────────────────── */
 async function findVideo(query) {
     const q = String(query).trim();
     if (isUrl(q)) {
+        const sid = spotifyId(q);
+        if (sid) {
+            const trackUrl = `https://open.spotify.com/track/${sid}`;
+            const info = await spotifyInfo(trackUrl).catch((e) => { throw finalError('Could not read that Spotify link (' + shortErr(e) + ').'); });
+            return { id: 'sp:' + sid, spotify: true, spotifyUrl: trackUrl, link: trackUrl, title: info.title, author: info.author, seconds: 0, thumb: info.image };
+        }
         const id = ytId(q);
-        if (!id) throw finalError('Only YouTube links or song names are supported.');
+        if (!id) throw finalError('Only YouTube links, Spotify track links or song names are supported.');
         return videoInfo(id);
     }
     try {
@@ -358,10 +424,17 @@ async function videoInfo(id) {
 /* ───────────────────────────── download chain ───────────────────────────── */
 let ytdlpUpdated = false;
 
-async function download(id, kind) {
+async function download(id, kind, meta = {}) {
+    // Spotify links have no YouTube fallback and are audio only
+    if (meta.spotifyUrl) {
+        if (kind !== 'audio') throw finalError('Spotify links support MP3 (audio) only.');
+        try { return await viaSpotify(meta); }
+        catch (e) { throw finalError('Spotify download failed: ' + shortErr(e)); }
+    }
     const url = `https://www.youtube.com/watch?v=${id}`;
-    // On hosts where YouTube blocks the IP, the API is the route that works, so audio tries it first.
+    // On hosts where YouTube blocks the IP, the APIs are the routes that work, so audio tries them first.
     const routes = [];
+    if (kind === 'audio') routes.push(['spotify api', () => viaSpotify(meta)]);
     if (kind === 'audio') routes.push(['qasim api', () => viaApis(url, kind, ['qasimdev'], 2)]);
     routes.push(
         ['yt-dlp', () => viaYtdlp(url, kind)],
@@ -410,10 +483,10 @@ async function deliver(m, r, kind, title) {
 }
 
 // search/validate -> download -> send -> cleanup. Used by every command and by the 1/2 reply.
-async function fetchAndSend(m, id, title, kind) {
+async function fetchAndSend(m, id, title, kind, meta = {}) {
     let r;
     try {
-        r = await withSlot(() => download(id, kind));
+        r = await withSlot(() => download(id, kind, meta));
         await deliver(m, r, kind, title);
         await m.react('✅');
     } finally {
@@ -483,18 +556,18 @@ const registered = cmd({
             `➽ ${v.title}`,
             v.author ? `➽ 👤 ${v.author}` : null,
             v.seconds ? `➽ ⏱️ ${fmtDur(v.seconds)}` : null,
-            `➽ 🔗 https://youtu.be/${v.id}`,
+            `➽ 🔗 ${v.link || 'https://youtu.be/' + v.id}`,
             '',
             '*Reply with:*',
             '1️⃣ = MP3 (audio) 🎧',
-            '2️⃣ = MP4 (video) 🎬'
+            v.spotify ? null : '2️⃣ = MP4 (video) 🎬'
         );
         let sent;
         try { sent = await m.reply({ image: { url: v.thumb || thumbOf(v.id) }, caption }); }
         catch { sent = await m.reply(caption); }
 
         sweep();
-        pending.set(pkey(m), { id: v.id, title: v.title, cardId: sent?.key?.id, until: Date.now() + PICK_TTL });
+        pending.set(pkey(m), { id: v.id, title: v.title, author: v.author, spotifyUrl: v.spotifyUrl, cardId: sent?.key?.id, until: Date.now() + PICK_TTL });
         await m.react('✅');
     } catch (err) { await fail(m, err); }
 });
@@ -517,6 +590,7 @@ registered.onMessage = async (sock, m) => {
         if (handled.has(m.id)) return true;     // alias duplicate of the same reply
         handled.add(m.id);
 
+        if (p.spotifyUrl && kind === 'video') { await m.reply(box('❌ *𝗠𝗣𝟰 𝗡𝗢𝗧 𝗔𝗩𝗔𝗜𝗟𝗔𝗕𝗟𝗘*', '➽ Spotify links support MP3 only. Reply 1.')); return true; }
         if (busy.has(k)) { await m.reply(box('⏳ *𝗕𝗨𝗦𝗬*', '➽ Your last download is still running.')); return true; }
         busy.add(k);
         pending.delete(k);
@@ -524,7 +598,7 @@ registered.onMessage = async (sock, m) => {
         try {
             await m.react('⏳');
             await m.reply(box(`📥 *${kind === 'audio' ? 'MP3' : 'MP4'}*`, `➽ ${p.title}`, '➽ Downloading... please wait.'));
-            await fetchAndSend(m, p.id, p.title, kind);
+            await fetchAndSend(m, p.id, p.title, kind, p);
         } catch (err) {
             pending.set(k, { ...p, until: Date.now() + PICK_TTL });   // allow another try
             await fail(m, err);
@@ -545,7 +619,7 @@ function direct(pattern, aliases, kind, desc, linkOnly = false) {
         const query = getQuery(m, args);
         if (!query) return m.reply(usage(prefix, pattern));
         if (query.length > 150) return m.reply(box('❌ *𝗜𝗡𝗩𝗔𝗟𝗜𝗗 𝗤𝗨𝗘𝗥𝗬*', '➽ Keep it under 150 characters.'));
-        if (linkOnly && !ytId(query)) return m.reply(box('❌ *𝗟𝗜𝗡𝗞 𝗡𝗘𝗘𝗗𝗘𝗗*', `➽ Use: ${prefix}${pattern} <YouTube link>`));
+        if (linkOnly && !ytId(query) && !spotifyId(query)) return m.reply(box('❌ *𝗟𝗜𝗡𝗞 𝗡𝗘𝗘𝗗𝗘𝗗*', `➽ Use: ${prefix}${pattern} <YouTube link>`));
 
         const k = pkey(m);
         if (busy.has(k)) return m.reply(box('⏳ *𝗕𝗨𝗦𝗬*', '➽ Your last download is still running.'));
@@ -556,7 +630,7 @@ function direct(pattern, aliases, kind, desc, linkOnly = false) {
             if (!v) { await m.react('❌'); return m.reply(box('❌ *𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦*', `➽ No result for: ${query}`)); }
             if (v.seconds > MAX_SECONDS) { await m.react('❌'); return m.reply(box('❌ *𝗧𝗢𝗢 𝗟𝗢𝗡𝗚*', `➽ ${v.title} is ${fmtDur(v.seconds)}.`, '➽ Max allowed is 20 minutes.')); }
             await m.reply(box(`📥 *${kind === 'audio' ? 'MP3' : 'MP4'}*`, `➽ ${v.title}`, '➽ Downloading... please wait.'));
-            await fetchAndSend(m, v.id, v.title, kind);
+            await fetchAndSend(m, v.id, v.title, kind, v);
         } catch (err) { await fail(m, err); }
         finally { busy.delete(k); }
     });
