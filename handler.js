@@ -84,9 +84,27 @@ async function serializeMessage(sock, msg) {
     const mediaType = type ? type.replace('Message', '').toLowerCase() : ''
     const mimetype = msg.message?.[type]?.mimetype || null
 
-    const groupMetadata = isGroup
-        ? await sock.groupMetadata(from).catch(() => null)
-        : null
+    // Cached (60s) + 8s timeout: fetching group metadata on EVERY message gets
+    // rate-limited by WhatsApp (and can hang), which made the bot go silent in groups.
+    let groupMetadata = null
+    if (isGroup) {
+        global.groupMetaCache = global.groupMetaCache || new Map()
+        const hit = global.groupMetaCache.get(from)
+        if (hit && Date.now() - hit.t < 60000) {
+            groupMetadata = hit.data
+        } else {
+            try {
+                groupMetadata = await Promise.race([
+                    sock.groupMetadata(from),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('groupMetadata timeout')), 8000))
+                ])
+                global.groupMetaCache.set(from, { data: groupMetadata, t: Date.now() })
+                if (global.groupMetaCache.size > 300) global.groupMetaCache.delete(global.groupMetaCache.keys().next().value)
+            } catch {
+                groupMetadata = hit ? hit.data : null // fall back to stale data
+            }
+        }
+    }
 
     const groupParticipants = Array.isArray(groupMetadata?.participants)
         ? groupMetadata.participants
