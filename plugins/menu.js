@@ -4,16 +4,16 @@
  *
  *   .menu             every command, one box per category
  *   .menu <category>  only that category   (e.g. .menu admin, .menu downloads)
- *
- * No links anywhere. The picture (optional) is a LOCAL file, never a URL.
  */
 const fs = require('fs');
 const path = require('path');
+const axios = require('axios');
 const { cmd } = require('../arslan');
 
 // true = send a picture banner (header as caption) before the list (2 messages).
 // false = send everything (header + all categories) in ONE text message.
-const USE_PICTURE = false;
+const USE_PICTURE = true;
+const HEADER_PICTURE_URL = 'https://i.ibb.co/Fb7J50nG/file-000000003c3882078050da842d30cbfd.png';
 const MAX_IMAGE_BYTES = 800 * 1024; // bigger pictures make the upload hang -> skipped (or shrunk if sharp exists)
 const IMAGE_TIMEOUT_MS = 15000;     // never let a stuck upload block the menu text
 const MAX_MSG = 60000;              // keep full menu in ONE text message unless massive
@@ -195,32 +195,67 @@ function pack(blocks) {
     return out;
 }
 
-/** local picture only — never a link. Oversized pictures are shrunk with sharp if present, else skipped. */
-async function localPicture() {
+/** fetch or load picture buffer and shrink with sharp if above MAX_IMAGE_BYTES */
+async function prepareImageBuffer(source) {
+    if (!source || typeof source !== 'string') return null;
+
+    let buf = null;
+    if (/^https?:\/\//i.test(source)) {
+        const res = await axios.get(source, {
+            responseType: 'arraybuffer',
+            timeout: Math.min(IMAGE_TIMEOUT_MS, 10000),
+            maxContentLength: 10 * 1024 * 1024
+        });
+        buf = Buffer.from(res.data);
+    } else if (fs.existsSync(source)) {
+        buf = fs.readFileSync(source);
+    }
+
+    if (!buf || !buf.length) return null;
+
+    if (buf.length > MAX_IMAGE_BYTES) {
+        try {
+            const sharp = require('sharp');
+            buf = await sharp(buf).resize({ width: 800, withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer();
+        } catch {
+            console.error(`[MENU] picture is ${(buf.length / 1024) | 0}KB (> limit) and sharp is not installed`);
+            return null;
+        }
+    }
+    return buf;
+}
+
+/** header picture helper: uses HEADER_PICTURE_URL first, then local fallback candidates */
+async function headerPicture() {
     const candidates = [
+        HEADER_PICTURE_URL,
         global.menuImage,
         path.join(__dirname, '..', 'popkid.jpg'),
         path.join(__dirname, '..', 'data', 'menu-image.jpg'),
         path.join(__dirname, '..', 'data', 'menu-default.jpg')
     ];
 
-    for (const f of candidates) {
+    for (const src of candidates) {
         try {
-            if (!f || typeof f !== 'string' || /^https?:\/\//i.test(f) || !fs.existsSync(f)) continue;
-            let buf = fs.readFileSync(f);
-            if (buf.length > MAX_IMAGE_BYTES) {
-                try {
-                    const sharp = require('sharp');
-                    buf = await sharp(buf).resize({ width: 800, withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer();
-                } catch {
-                    console.error(`[MENU] ${path.basename(f)} is ${(buf.length / 1024) | 0}KB (> limit) and sharp is not installed — shrink it by hand`);
-                    continue;
-                }
-            }
-            return buf;
+            const buf = await prepareImageBuffer(src);
+            if (buf) return buf;
         } catch { /* try the next one */ }
     }
     return null;
+}
+
+/** send image safely: m.reply first, sock.sendMessage as fallback */
+async function sendPicture(sock, m, img, caption) {
+    try {
+        return await withTimeout(Promise.resolve(m.reply({ image: img, caption })), IMAGE_TIMEOUT_MS);
+    } catch (err) {
+        const jid = m.chat || m.from || (m.key && m.key.remoteJid);
+        if (!jid || typeof sock.sendMessage !== 'function') throw err;
+        return await withTimeout(
+            Promise.resolve(sock.sendMessage(jid, { image: img, caption }, { quoted: m })),
+            IMAGE_TIMEOUT_MS
+        );
+    }
 }
 
 /* ───────────── the command ───────────── */
@@ -252,10 +287,10 @@ cmd({
 
         let blocks = [head, ...boxes];
         if (USE_PICTURE && !want) {
-            const img = await localPicture();
+            const img = await headerPicture();
             if (img) {
                 try {
-                    await withTimeout(Promise.resolve(m.reply({ image: img, caption: head })), IMAGE_TIMEOUT_MS);
+                    await sendPicture(sock, m, img, head);
                     blocks = boxes;
                 } catch (err) {
                     console.error('[MENU] picture failed, sending text only:', err && err.message);
