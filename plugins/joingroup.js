@@ -3,7 +3,7 @@ const { cmd } = require('../arslan');
 cmd({
     pattern: "joingroup",
     name: 'joingroup',
-    aliases: ['join', 'gcjoin', 'groupinfo'],
+    aliases: ['gcjoin', 'groupinfo'],
     category: 'Admin',
     description: 'Join a group via invite link or get group info from link',
     filename: __filename
