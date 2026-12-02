@@ -417,7 +417,7 @@ function play(pattern, aliases, want, desc) {
                 await m.react('✅');
             } catch (err) {
                 console.error('[PLAY] Error:', err.message);
-                const dbg = (m.isOwner || m.isDev) && err.routes?.length ? ['', '*Debug (owner only):*', ...err.routes.map(x => `➽ ${x.slice(0, 200)}`)] : [];
+                const dbg = (m.isOwner || m.isDev) && err.routes?.length ? ['', '*Debug (owner only):*', ...[...new Set(err.routes.map(x => x.replace(/Use --cookies.*$/i, '').replace(/\s+/g, ' ').trim().slice(0, 110)))].map(x => `➽ ${x}`)] : [];
                 await m.react('❌').catch(() => {});
                 await m.reply(box('❌ 𝗣𝗟𝗔𝗬 𝗘𝗥𝗥𝗢𝗥', `➽ ${err.message}`, ...dbg));
             } finally { busy.delete(key); }
