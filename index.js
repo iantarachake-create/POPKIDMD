@@ -532,10 +532,7 @@ async function handleRestore(sock, m, rawMsg) {
 
         await m.reply('✅ Session restored. Reconnecting...');
 
-        if (sock) {
-            try { sock.end(); } catch {}
-        }
-        setTimeout(() => startBot(), 2000);
+        scheduleReconnect(2000);
     } catch (err) {
         await m.reply(`❌ Restore failed: ${err.message}`);
     }
@@ -594,9 +591,70 @@ function loadPrefix() {
     startBot();
 }
 
+// ---- Reconnect control --------------------------------------------------
+// Only ONE reconnect can be pending at a time, with backoff. Previously every
+// 'close' event (including ones from stale sockets) spawned its own startBot(),
+// which created duplicate sockets that fought over the same session
+// ("connection replaced") and left the bot connected but deaf.
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+let connectingSince = 0;
+function scheduleReconnect(delayMs) {
+    if (reconnectTimer) return;
+    const wait = delayMs ?? Math.min(5000 * Math.pow(1.6, reconnectAttempts), 60000);
+    reconnectAttempts++;
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        startBot();
+    }, wait);
+}
+function teardownSocket() {
+    if (!sock) return;
+    const old = sock;
+    try { old.ev.removeAllListeners(); } catch {}
+    try { old.ws?.removeAllListeners?.(); old.ws?.on?.('error', () => {}); } catch {}
+    try { old.end(undefined); } catch {}
+    try { old.ws?.close?.(); } catch {}
+}
+
+// Watchdog: if the socket is dead/half-open or stuck "connecting", restart it.
+setInterval(() => {
+    try {
+        if (reconnectTimer) return;
+        if (botStatus === 'connected') {
+            const rs = sock?.ws?.readyState;
+            if (rs !== undefined && rs !== 1) {
+                console.log('🐕 Watchdog: socket not open (state ' + rs + '), restarting...');
+                botStatus = 'disconnected';
+                teardownSocket();
+                scheduleReconnect(1000);
+            }
+        } else if (botStatus === 'connecting' && connectingSince && Date.now() - connectingSince > 2 * 60 * 1000) {
+            console.log('🐕 Watchdog: stuck connecting >2min, restarting...');
+            connectingSince = 0;
+            teardownSocket();
+            scheduleReconnect(1000);
+        }
+    } catch (e) { console.error('Watchdog error:', e.message); }
+}, 30 * 1000);
+
+// Recent-message store so Baileys can re-send / decrypt retries (getMessage)
+const msgRetryCounterCache = new Map();
+const NodeCacheLike = {
+    get: k => msgRetryCounterCache.get(k),
+    set: (k, v) => { msgRetryCounterCache.set(k, v); if (msgRetryCounterCache.size > 1000) msgRetryCounterCache.delete(msgRetryCounterCache.keys().next().value); },
+    del: k => msgRetryCounterCache.delete(k),
+    flushAll: () => msgRetryCounterCache.clear()
+};
+
 function startBot() {
     console.log(box('POPKID BOT', ['🚀 Starting WhatsApp Bot...']));
     isConnecting = true;
+    connectingSince = Date.now();
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    // Kill the previous socket + its listeners before creating a new one
+    teardownSocket();
+    if (presenceInterval) { clearInterval(presenceInterval); presenceInterval = null; }
 
     if (!fs.existsSync(AUTH_FOLDER)) {
         fs.mkdirSync(AUTH_FOLDER, { recursive: true });
@@ -639,11 +697,22 @@ function startBot() {
                 logger: pino({ level: 'silent' }),
                 auth: state,
                 printQRInTerminal: true,
-                keepAliveIntervalMs: 10000,
+                keepAliveIntervalMs: 25000,
+                connectTimeoutMs: 60000,
+                defaultQueryTimeoutMs: 60000,
+                retryRequestDelayMs: 500,
+                maxMsgRetryCount: 3,
                 markOnlineOnConnect: true,
                 syncFullHistory: false,
+                msgRetryCounterCache: NodeCacheLike,
+                cachedGroupMetadata: async (jid) => (global.groupMetaCache && global.groupMetaCache.get(jid)?.data) || undefined,
+                getMessage: async (key) => {
+                    const c = global.msgCache && global.msgCache.get(key.id);
+                    return c?.msg?.message || undefined;
+                },
                 browser: ['Bot', 'Chrome', '1.0.0']
             });
+            const currentSock = sock;
 
             // ---- Global reply styling (no per-command edits) --------------
             // Wraps sock.sendMessage once so EVERY reply (m.reply, m.send,
@@ -725,6 +794,7 @@ function startBot() {
             }
 
             sock.ev.on('connection.update', async (update) => {
+                if (sock !== currentSock) return; // stale socket, ignore
                 const { connection, lastDisconnect, qr } = update;
 
                 if (qr) {
@@ -752,21 +822,26 @@ function startBot() {
                     const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
                     if (shouldReconnect) {
-                        console.log(box('POPKID BOT', ['⚠️ Connection closed', '🔁 Reconnecting in 5s...']));
-                        setTimeout(() => startBot(), 5000);
+                        // 440 = session opened somewhere else; wait longer to avoid a tug-of-war
+                        const delay = statusCode === DisconnectReason.connectionReplaced ? 20000 : undefined;
+                        console.log(box('POPKID BOT', ['⚠️ Connection closed (code ' + statusCode + ')', '🔁 Reconnecting...']));
+                        scheduleReconnect(delay);
                     } else {
                         console.log(box('POPKID BOT', ['🚪 Logged out', '🗑️ Clearing session...']));
                         connectedMessageSent = false; // brand-new session -> allow one new connected message
                         if (fs.existsSync(AUTH_FOLDER)) {
                             fs.rmSync(AUTH_FOLDER, { recursive: true, force: true });
                         }
-                        setTimeout(() => startBot(), 3000);
+                        scheduleReconnect(3000);
                     }
                 }
 
                 else if (connection === 'open') {
                     botStatus = 'connected';
                     isConnecting = false;
+                    reconnectAttempts = 0;
+                    connectingSince = 0;
+                    if (presenceInterval) { clearInterval(presenceInterval); presenceInterval = null; }
 
                     if (!global.owners) global.owners = [];
                     if (!global.owners.includes(sock.user.id)) {
@@ -841,6 +916,7 @@ function startBot() {
                 else if (connection === 'connecting') {
                     botStatus = 'connecting';
                     isConnecting = true;
+                    if (!connectingSince) connectingSince = Date.now();
                 }
             });
 
@@ -961,9 +1037,18 @@ function startBot() {
                     AntideleteHandler(sock, rm).catch(err => console.error('Antidelete hook error:', err.message));
                 }
 
-                const rawMsg = messages[0];
+                // Process every message in the batch (previously only messages[0] was
+                // handled, so anything arriving together with another was silently lost).
+                // Each runs on its own so one slow/hung command can't block the rest.
+                for (const rawMsg of messages) {
+                  (async () => { try {
                 if (!rawMsg.message) return;
                 if (isStatusKey(rawMsg.key)) return; // statuses are fully handled above
+
+                // Skip stale messages replayed after a reconnect
+                const _ts = rawMsg.messageTimestamp;
+                const tsSec = Number(_ts && typeof _ts === 'object' && _ts.toNumber ? _ts.toNumber() : _ts) || 0;
+                if (tsSec && !rawMsg.key.fromMe && (Date.now() / 1000 - tsSec) > 180) return;
 
                 const m = await serializeMessage(sock, rawMsg);
 
@@ -1030,14 +1115,19 @@ function startBot() {
                             await plugin.execute(sock, m, args);
                         } catch (err) {
                             console.error(`❌ Plugin error (${commandName}):`, err);
-                            await m.reply('❌ Error running command.');
+                            await m.reply('❌ Error running command.').catch(() => {});
                         }
                     }
                 }
+                  } catch (err) { console.error('❌ Message handler error:', err); }
+                  })();
+                }
             });
 
+            sock.ev.on('groups.update', () => { try { global.groupMetaCache && global.groupMetaCache.clear(); } catch {} });
             sock.ev.on('group-participants.update', async (update) => {
                 try {
+                    try { global.groupMetaCache && global.groupMetaCache.delete(update.id); } catch {}
                     if (!global.welcomeConfig?.enabled) return
 
                     const groupId = update.id
@@ -1092,7 +1182,7 @@ function startBot() {
         } catch (error) {
             console.error('❌ Bot startup error:', error);
             isConnecting = false;
-            setTimeout(() => startBot(), 5000);
+            scheduleReconnect();
         }
     })();
 }
