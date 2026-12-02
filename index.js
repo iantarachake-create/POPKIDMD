@@ -4,6 +4,33 @@ const pino = require('pino');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+
+// ── FAST BOOT: open the HTTP port immediately, before anything heavy loads ──
+// Render / Railway / panels only need *something* answering on $PORT to mark
+// the deploy "live". The real routes are attached further down; if the port is
+// taken we move to the next free one instead of looping, so the bot never
+// waits on (or fails because of) the port.
+let PORT = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
+const bootServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('booting');
+});
+let _portTries = 0;
+bootServer.on('error', (err) => {
+    if (err.code === 'EADDRINUSE' && _portTries < 5) {
+        _portTries++;
+        PORT = _portTries < 5 ? PORT + 1 : 0; // 0 = any free port
+        bootServer.listen(PORT, '0.0.0.0');
+    } else {
+        console.error('❌ Server error:', err.message);
+    }
+});
+bootServer.on('listening', () => {
+    PORT = bootServer.address().port;
+    global.PORT = PORT;
+    console.log(`🌐 Server listening on port ${PORT}`);
+});
+bootServer.listen(PORT, '0.0.0.0');
 const axios = require('axios');
 const QRCode = require('qrcode');
 const { Boom } = require('@hapi/boom');
@@ -82,7 +109,6 @@ if (!fs.existsSync(__dirname + '/session/creds.json') && global.sessionid) {
 
 const AUTH_FOLDER = './session';
 const PLUGIN_FOLDER = './plugins';
-const PORT = process.env.PORT || 3000;
 
 let latestQR = '';
 let botStatus = 'disconnected';
@@ -593,13 +619,23 @@ function startBot() {
 
     (async () => {
         try {
-            const { version, isLatest } = await fetchLatestWaWebVersion();
-            console.log(`📱 Using WA v${version.join(".")}, isLatest: ${isLatest}`);
+            // 4s cap: if WhatsApp's version lookup is slow, use Baileys' built-in version
+            let version, isLatest = false;
+            try {
+                const v = await Promise.race([
+                    fetchLatestWaWebVersion(),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000))
+                ]);
+                version = v.version; isLatest = v.isLatest;
+                console.log(`📱 Using WA v${version.join(".")}, isLatest: ${isLatest}`);
+            } catch (e) {
+                console.log('📱 Using built-in WA version (' + e.message + ')');
+            }
 
             const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
 
             sock = makeWASocket({
-                version,
+                ...(version ? { version } : {}),
                 logger: pino({ level: 'silent' }),
                 auth: state,
                 printQRInTerminal: true,
@@ -1076,7 +1112,9 @@ function collectRequestBody(req) {
     });
 }
 
-const server = http.createServer(async (req, res) => {
+const server = bootServer;
+server.removeAllListeners('request');
+server.on('request', async (req, res) => {
     const urlPath = req.url;
 
     if (urlPath === '/' || urlPath === '/qr') {
@@ -1159,34 +1197,7 @@ const server = http.createServer(async (req, res) => {
 // panel force-kills (SIGKILL) instead of SIGTERM, this can't help — that's
 // a panel-level setting, not something index.js can intercept.
 // -----------------------------------------------------------------------
-let listenRetryTimer = null;
-
-function startServer() {
-    server.listen(PORT, () => {
-        console.log(box('POPKID BOT', [`🌐 Server listening on port ${PORT}`]));
-    });
-}
-
-server.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
-        console.error(box('POPKID BOT', [
-            `⚠️ Port ${PORT} already in use.`,
-            `🔁 Retrying in 5s...`
-        ]));
-
-        if (listenRetryTimer) return;
-
-        listenRetryTimer = setTimeout(() => {
-            listenRetryTimer = null;
-            try {
-                server.close();
-            } catch {}
-            startServer();
-        }, 5000);
-    } else {
-        console.error('❌ Server error:', err);
-    }
-});
+function startServer() { /* already listening: see FAST BOOT at top */ }
 
 function gracefulShutdown(signal) {
     console.log(box('POPKID BOT', [`🛑 Received ${signal}`, '🔒 Closing server...']));
