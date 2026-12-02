@@ -7,9 +7,6 @@ const { P, isOwner, box, parseOnOff, digits, numberOf, deliveryJid, once, unwrap
 const CAT = 'Settings';
 
 /* ═══════════════════ simple on/off features that index.js already understands ═══════════════════ */
-defineToggle('autoviewstatus', 'autoviewstatus', 'Auto view statuses', { filename: __filename, react: '👀' });
-defineToggle('autoreactstatus', 'autoreactstatus', 'Auto react to statuses', { filename: __filename, react: '💚',
-    help: [`➽ Emojis: ${P()}setstatusemoji ❤️ 🔥 😍`] });
 defineToggle('autoreactchannel', 'autoreactchannel', 'Auto react to channel posts', { filename: __filename, react: '📢',
     help: [`➽ Emojis: ${P()}setchannelreactemoji ❤️ 🔥`] });
 defineToggle('alwaysonline', 'alwaysonline', 'Always online', {
@@ -46,7 +43,6 @@ function emojiCommand(name, key, label) {
         return m.reply(`✅ ${label} emojis: ${saved}`);
     });
 }
-emojiCommand('setstatusemoji', 'statusemoji', 'status reaction');
 emojiCommand('setchannelreactemoji', 'channelemoji', 'channel reaction');
 
 /* ═══════════════════ where saved things go ═══════════════════ */
@@ -74,17 +70,6 @@ async (sock, m, args) => {
     return m.reply(`✅ Saved items now go to ${jid.endsWith('@g.us') ? 'that group' : '+' + numberOf(jid)}.`);
 });
 
-/* ═══════════════════ status saving / anti-delete status ═══════════════════ */
-defineToggle('autosavestatus', 'autosavestatus', 'Auto save statuses', { filename: __filename, react: '💾',
-    help: [`➽ Saved to your chat (change with ${P()}autosend)`] });
-defineToggle('autosaverepliedstatus', 'autosaverepliedstatus', 'Auto save statuses you reply to', { filename: __filename, react: '💾',
-    help: ['➽ When YOU reply to someone\'s status, I save that status for you.'] });
-defineToggle('antideletestatus', 'antideletestatus', 'Anti-delete status', { filename: __filename, react: '♻️',
-    help: ['➽ If someone deletes a status I already saw, I send it to you.'] });
-
-const statusCache = new Map();
-const MAX_CACHE = 400;
-
 async function resolvePn(sock, jid) {
     if (!jid) return '';
     if (!String(jid).endsWith('@lid')) return numberOf(jid);
@@ -95,26 +80,6 @@ async function resolvePn(sock, jid) {
     return numberOf(jid);
 }
 
-async function deliverStatus(sock, raw, title) {
-    const u = unwrap(raw.message);
-    const to = deliveryJid(sock);
-    const poster = await resolvePn(sock, raw.key.participant);
-    const head = `${title}\n➽ From: +${poster}`;
-    const c = u.content || {};
-
-    if (['imageMessage', 'videoMessage', 'audioMessage'].includes(u.type)) {
-        const buffer = await global.downloadMediaMessage({ key: raw.key, message: u.msg }, 'buffer', {}, { reuploadRequest: sock.updateMediaMessage });
-        if (u.type === 'audioMessage') {
-            await sock.sendMessage(to, { audio: buffer, mimetype: c.mimetype || 'audio/mp4', ptt: !!c.ptt });
-            return sock.sendMessage(to, { text: head });
-        }
-        const k = u.type === 'imageMessage' ? 'image' : 'video';
-        return sock.sendMessage(to, { [k]: buffer, caption: `${head}${c.caption ? '\n➽ ' + c.caption : ''}` });
-    }
-    const text = c.text || (typeof c === 'string' ? c : '');
-    if (text) return sock.sendMessage(to, { text: `${head}\n\n${text}` });
-}
-
 const guard = once();
 const hook = cmd({ pattern: '__setauto_hook', name: '__setauto_hook', hidden: true, category: CAT, filename: __filename }, async () => {});
 
@@ -122,50 +87,6 @@ hook.onMessage = async (sock, m) => {
     if (!guard(m)) return false;
     const raw = m.raw;
     if (!raw || !raw.message) return false;
-
-    /* ─── statuses posted by others ─── */
-    if (m.from === 'status@broadcast') {
-        if (raw.key.fromMe) return false;
-        const u = unwrap(raw.message);
-
-        // someone deleted a status
-        if (u.type === 'protocolMessage' && u.content?.type === 0 && u.content?.key?.id) {
-            if (settings.get('antideletestatus')) {
-                const old = statusCache.get(u.content.key.id);
-                if (old) {
-                    try { await deliverStatus(sock, old, '♻️ *Deleted status recovered*'); }
-                    catch (e) { console.log('antideletestatus failed:', e.message); }
-                }
-            }
-            return false;
-        }
-
-        if (['imageMessage', 'videoMessage', 'audioMessage', 'extendedTextMessage', 'conversation'].includes(u.type)) {
-            if (settings.get('antideletestatus')) {
-                statusCache.set(raw.key.id, raw);
-                if (statusCache.size > MAX_CACHE) statusCache.delete(statusCache.keys().next().value);
-            }
-            if (settings.get('autosavestatus')) {
-                try { await deliverStatus(sock, raw, '💾 *Status saved*'); }
-                catch (e) { console.log('autosavestatus failed:', e.message); }
-            }
-        }
-        return false; // leave statuses flowing to the other plugins exactly as before
-    }
-
-    /* ─── you replied to a status → save it ─── */
-    if (raw.key.fromMe && settings.get('autosaverepliedstatus')) {
-        const u = unwrap(raw.message);
-        const ctx = u.ctx;
-        if (ctx?.remoteJid === 'status@broadcast' && ctx.quotedMessage && ctx.stanzaId) {
-            try {
-                await deliverStatus(sock, {
-                    key: { remoteJid: 'status@broadcast', id: ctx.stanzaId, participant: ctx.participant, fromMe: false },
-                    message: ctx.quotedMessage
-                }, '💾 *Replied status saved*');
-            } catch (e) { console.log('autosaverepliedstatus failed:', e.message); }
-        }
-    }
 
     /* ─── "recording + typing" presence ─── */
     if (!raw.key.fromMe && global.presenceMode === 'both' && m.from) {
