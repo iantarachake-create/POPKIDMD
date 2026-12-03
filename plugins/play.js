@@ -394,30 +394,32 @@ function play(pattern, aliases, want, desc) {
             try {
                 await m.react('🔎');
 
-                // 1) Audius first (free, legal music API) — falls back to the YouTube routes below
-                if (want === 'audio' && audius.ENABLED && (!/^https?:\/\//i.test(query) || audius.isAudiusUrl(query))) {
-                    let track = null;
-                    try { track = await audius.findTrack(query); } catch (e) { console.log('[PLAY] Audius failed:', e.message); }
-                    if (track && track.seconds <= MAX_SECONDS) {
-                        try {
-                            await m.reply('🎧 *POPKID PLAY*');
-                            const media = await withSlot(() => audius.downloadTrack(track, MAX_AUDIO_BYTES));
-                            const tagged = await tagMp3(media.buffer, media.mimeType, { title: track.title, artist: track.artist, thumbnail: track.thumbnail, url: track.url, album: 'Audius', source: 'Audius' });
-                            const fname = `${clean(track.artist + ' - ' + track.title)}.mp3`;
-                            if (tagged.length > DOC_THRESHOLD) await m.reply({ document: tagged, mimetype: 'audio/mpeg', fileName: fname });
-                            else await m.reply({ audio: tagged, mimetype: 'audio/mpeg', fileName: fname, ptt: false });
-                            await m.react('✅');
-                            return;
-                        } catch (e) { console.log('[PLAY] Audius download failed, falling back:', e.message); }
+                // .play = Audius API only (no YouTube, no yt-dlp, no cookies involved)
+                if (want === 'audio') {
+                    if (/^https?:\/\//i.test(query) && !audius.isAudiusUrl(query)) {
+                        await m.react('❌');
+                        return m.reply(box('❌ 𝗜𝗡𝗩𝗔𝗟𝗜𝗗', '➽ Send a song name or an audius.co link.'));
                     }
-                    if (audius.isAudiusUrl(query)) { await m.react('❌'); return m.reply(box('❌ 𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦', '➽ Could not get that Audius track.')); }
+                    let track = null;
+                    try { track = await audius.findTrack(query); } catch (e) { console.log('[PLAY] Audius search failed:', e.message); }
+                    if (!track) { await m.react('❌'); return m.reply(box('❌ 𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦', `➽ Nothing found for: ${query}`)); }
+                    if (track.seconds > MAX_SECONDS) { await m.react('❌'); return m.reply(box('❌ 𝗧𝗢𝗢 𝗟𝗢𝗡𝗚', `➽ That song is ${fmtDur(track.seconds)} (max ${MAX_SECONDS / 60} min).`)); }
+                    let media;
+                    try { media = await withSlot(() => audius.downloadTrack(track, MAX_AUDIO_BYTES)); }
+                    catch (e) { console.log('[PLAY] Audius download failed:', e.message); await m.react('❌'); return m.reply(box('❌ 𝗣𝗟𝗔𝗬 𝗘𝗥𝗥𝗢𝗥', '➽ Could not get the song right now. Try again.')); }
+                    const tagged = await tagMp3(media.buffer, media.mimeType, { title: track.title, artist: track.artist, thumbnail: track.thumbnail, url: track.url, album: 'Audius', source: 'Audius' });
+                    const fname = `${clean(track.artist + ' - ' + track.title)}.mp3`;
+                    await m.reply('🎧 *POPKID PLAY*');
+                    if (tagged.length > DOC_THRESHOLD) await m.reply({ document: tagged, mimetype: 'audio/mpeg', fileName: fname });
+                    else await m.reply({ audio: tagged, mimetype: 'audio/mpeg', fileName: fname, ptt: false });
+                    await m.react('✅');
+                    return;
                 }
 
                 const v = await findVideo(query);
                 if (!v) { await m.react('❌'); return m.reply(box('❌ 𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦', `➽ Nothing found for: ${query}`)); }
                 if (v.seconds > MAX_SECONDS) { await m.react('❌'); return m.reply(box('❌ 𝗧𝗢𝗢 𝗟𝗢𝗡𝗚', `➽ ${v.title} is ${fmtDur(v.seconds)} (max ${MAX_SECONDS / 60} min).`)); }
 
-                if (want === 'audio') await m.reply('🎧 *POPKID PLAY*');
 
                 const name = clean(v.title);
                 const media = await withSlot(() => getMedia(v.videoId, want));
