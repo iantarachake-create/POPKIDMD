@@ -23,6 +23,7 @@ const path = require('path');
 const { execFile, spawn } = require('child_process');
 const { promisify } = require('util');
 const { cmd } = require('../arslan');
+const audius = require('../lib/audius');
 
 const execP = promisify(execFile);
 const opt = (name) => { try { return require(name); } catch { return null; } };
@@ -369,7 +370,7 @@ async function tagMp3(buffer, mimeType, meta) {
         if (meta.thumbnail) {
             try { const r = await fetch(meta.thumbnail, { headers: { 'user-agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) }); if (r.ok) cover = Buffer.from(await r.arrayBuffer()); } catch { /* no cover */ }
         }
-        const tags = { title: meta.title, artist: meta.artist || undefined, album: 'YouTube Audio', year: String(new Date().getFullYear()), comment: { language: 'eng', text: `Downloaded from YouTube${meta.url ? ': ' + meta.url : ''}` } };
+        const tags = { title: meta.title, artist: meta.artist || undefined, album: meta.album || 'YouTube Audio', year: String(new Date().getFullYear()), comment: { language: 'eng', text: `Downloaded from ${meta.source || 'YouTube'}${meta.url ? ': ' + meta.url : ''}` } };
         if (cover) tags.APIC = cover;
         return NodeID3.write(tags, buffer) || buffer;
     } catch { return buffer; }
@@ -392,6 +393,32 @@ function play(pattern, aliases, want, desc) {
             busy.add(key);
             try {
                 await m.react('🔎');
+
+                // 1) Audius first (free, legal music API) — falls back to the YouTube routes below
+                if (want === 'audio' && audius.ENABLED && (!/^https?:\/\//i.test(query) || audius.isAudiusUrl(query))) {
+                    let track = null;
+                    try { track = await audius.findTrack(query); } catch (e) { console.log('[PLAY] Audius failed:', e.message); }
+                    if (track && track.seconds <= MAX_SECONDS) {
+                        try {
+                            const card = box('𝗣𝗢𝗣𝗞𝗜𝗗 𝗣𝗟𝗔𝗬',
+                                `➽ 🎵 Title: ${track.title}`, `➽ 👤 Artist: ${track.artist}`,
+                                `➽ ⏱️ Duration: ${fmtDur(track.seconds)}`, `➽ ▶️ Plays: ${fmtNum(track.plays)}`,
+                                track.genre ? `➽ 🎼 Genre: ${track.genre}` : null, `➽ 🔗 ${track.url}`, '',
+                                '➽ 🟣 Source: Audius', '➽ ⏳ Sending audio, please wait...');
+                            if (track.thumbnail) { try { await m.reply({ image: { url: track.thumbnail }, caption: card }); } catch { await m.reply(card); } }
+                            else await m.reply(card);
+                            const media = await withSlot(() => audius.downloadTrack(track, MAX_AUDIO_BYTES));
+                            const tagged = await tagMp3(media.buffer, media.mimeType, { title: track.title, artist: track.artist, thumbnail: track.thumbnail, url: track.url, album: 'Audius', source: 'Audius' });
+                            const fname = `${clean(track.artist + ' - ' + track.title)}.mp3`;
+                            if (tagged.length > DOC_THRESHOLD) await m.reply({ document: tagged, mimetype: 'audio/mpeg', fileName: fname });
+                            else await m.reply({ audio: tagged, mimetype: 'audio/mpeg', fileName: fname, ptt: false });
+                            await m.react('✅');
+                            return;
+                        } catch (e) { console.log('[PLAY] Audius download failed, falling back:', e.message); }
+                    }
+                    if (audius.isAudiusUrl(query)) { await m.react('❌'); return m.reply(box('❌ 𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦', '➽ Could not get that Audius track.')); }
+                }
+
                 const v = await findVideo(query);
                 if (!v) { await m.react('❌'); return m.reply(box('❌ 𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦', `➽ Nothing found for: ${query}`)); }
                 if (v.seconds > MAX_SECONDS) { await m.react('❌'); return m.reply(box('❌ 𝗧𝗢𝗢 𝗟𝗢𝗡𝗚', `➽ ${v.title} is ${fmtDur(v.seconds)} (max ${MAX_SECONDS / 60} min).`)); }
@@ -437,6 +464,7 @@ cmd({ pattern: 'playcheck', name: 'playcheck', category: 'Owner', aliases: ['che
         catch (e) { out.push(`❌ route 2: yt-dlp missing: ${shortErr(e)}`); }
         let ytdlOk = false; try { ytdlOk = !!(opt('@distube/ytdl-core') || await import('@distube/ytdl-core')); } catch { /* no */ }
         out.push(ytdlOk ? '✅ route 3: @distube/ytdl-core installed' : 'ℹ️ route 3: @distube/ytdl-core not installed (optional)');
+        try { out.push((await audius.ping()) ? '✅ Audius API reachable' : '⚠️ Audius API returned no tracks'); } catch (e) { out.push(`❌ Audius API: ${shortErr(e)}`); }
         try { out.push(`✅ ffmpeg ${(await execP(FFMPEG, ['-version'])).stdout.split('\n')[0].slice(0, 40)}`); } catch { out.push('⚠️ ffmpeg not found (video joining/repacking may fail)'); }
         out.push(cookieFile() ? '✅ cookies file found' : 'ℹ️ no cookies file (needed only if YouTube blocks your server)');
         out.push(yts ? '✅ yt-search installed' : 'ℹ️ yt-search missing, using yt-dlp search');
