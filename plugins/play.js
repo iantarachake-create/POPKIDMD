@@ -400,13 +400,7 @@ function play(pattern, aliases, want, desc) {
                     try { track = await audius.findTrack(query); } catch (e) { console.log('[PLAY] Audius failed:', e.message); }
                     if (track && track.seconds <= MAX_SECONDS) {
                         try {
-                            const card = box('𝗣𝗢𝗣𝗞𝗜𝗗 𝗣𝗟𝗔𝗬',
-                                `➽ 🎵 Title: ${track.title}`, `➽ 👤 Artist: ${track.artist}`,
-                                `➽ ⏱️ Duration: ${fmtDur(track.seconds)}`, `➽ ▶️ Plays: ${fmtNum(track.plays)}`,
-                                track.genre ? `➽ 🎼 Genre: ${track.genre}` : null, `➽ 🔗 ${track.url}`, '',
-                                '➽ 🟣 Source: Audius', '➽ ⏳ Sending audio, please wait...');
-                            if (track.thumbnail) { try { await m.reply({ image: { url: track.thumbnail }, caption: card }); } catch { await m.reply(card); } }
-                            else await m.reply(card);
+                            await m.reply('🎧 *POPKID PLAY*');
                             const media = await withSlot(() => audius.downloadTrack(track, MAX_AUDIO_BYTES));
                             const tagged = await tagMp3(media.buffer, media.mimeType, { title: track.title, artist: track.artist, thumbnail: track.thumbnail, url: track.url, album: 'Audius', source: 'Audius' });
                             const fname = `${clean(track.artist + ' - ' + track.title)}.mp3`;
@@ -423,12 +417,7 @@ function play(pattern, aliases, want, desc) {
                 if (!v) { await m.react('❌'); return m.reply(box('❌ 𝗡𝗢 𝗥𝗘𝗦𝗨𝗟𝗧𝗦', `➽ Nothing found for: ${query}`)); }
                 if (v.seconds > MAX_SECONDS) { await m.react('❌'); return m.reply(box('❌ 𝗧𝗢𝗢 𝗟𝗢𝗡𝗚', `➽ ${v.title} is ${fmtDur(v.seconds)} (max ${MAX_SECONDS / 60} min).`)); }
 
-                const card = box('𝗣𝗢𝗣𝗞𝗜𝗗 𝗣𝗟𝗔𝗬',
-                    `➽ 🎵 Title: ${v.title}`, `➽ 👤 Channel: ${v.author.name}`,
-                    `➽ ⏱️ Duration: ${v.timestamp || '?'}`, `➽ 👁️ Views: ${fmtNum(v.views)}`,
-                    v.ago ? `➽ 📅 Uploaded: ${v.ago}` : null, `➽ 🔗 ${v.url}`, '',
-                    `➽ ⏳ Sending ${want === 'audio' ? 'audio' : 'video'}, please wait...`);
-                try { await m.reply({ image: { url: v.thumbnail }, caption: card }); } catch { await m.reply(card); }
+                if (want === 'audio') await m.reply('🎧 *POPKID PLAY*');
 
                 const name = clean(v.title);
                 const media = await withSlot(() => getMedia(v.videoId, want));
@@ -439,7 +428,7 @@ function play(pattern, aliases, want, desc) {
                 } else if (media.buffer.length > DOC_THRESHOLD) {
                     await m.reply({ document: media.buffer, mimetype: 'video/mp4', fileName: `${name}.mp4` });
                 } else {
-                    await m.reply({ video: media.buffer, mimetype: 'video/mp4', fileName: `${name}.mp4`, caption: `🎬 ${v.title}` });
+                    await m.reply({ video: media.buffer, mimetype: 'video/mp4', fileName: `${name}.mp4`, caption: 'POPKID PLAY' });
                 }
                 await m.react('✅');
             } catch (err) {
