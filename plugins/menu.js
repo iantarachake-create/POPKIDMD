@@ -1,15 +1,101 @@
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { cmd, listCommands, findCommand } = require('../arslan');
 const config = require('../lib/config');
-const { runtime, formatBytes, localTime } = require('../lib/utils');
+const { runtime, localTime, jidNum } = require('../lib/utils');
 
-const ORDER = ['general', 'owner', 'group', 'tools', 'fun'];
+/* ------------------------------------------------------------------ */
+/* design                                                             */
+/* ------------------------------------------------------------------ */
+
+const DECOR = '❍';
+const SEP = '──────────────━⊷';
+const DEVELOPER = 'Dev popkid';
+const MENU_IMAGE = process.env.MENU_IMAGE || 'https://i.ibb.co/qM43PgdX/file-00000000bfd482119e2aec4e1f4e0d38.png';
+
+const ORDER = ['general', 'owner', 'group', 'download', 'tools', 'fun'];
 const ICONS = {
     general: '⚙️', owner: '👑', group: '👥', tools: '🧰', fun: '🎮',
     download: '📥', downloader: '📥', search: '🔎', ai: '🤖', media: '🎞️',
     converter: '🔄', games: '🕹️', other: '📁'
 };
+
+/* ------------------------------------------------------------------ */
+/* live info                                                          */
+/* ------------------------------------------------------------------ */
+
+function hostName() {
+    const e = process.env;
+    if (e.RENDER || e.RENDER_EXTERNAL_URL) return 'Render';
+    if (e.DYNO || e.HEROKU_APP_NAME) return 'Heroku';
+    if (e.RAILWAY_ENVIRONMENT || e.RAILWAY_PUBLIC_DOMAIN || e.RAILWAY_PROJECT_ID) return 'Railway';
+    if (e.KOYEB_APP_NAME) return 'Koyeb';
+    if (e.FLY_APP_NAME) return 'Fly.io';
+    if (e.P_SERVER_UUID || e.PTERODACTYL || e.SERVER_PORT) return 'Panel';
+    if (e.pm_id !== undefined) return 'VPS (PM2)';
+    if (fs.existsSync('/.dockerenv')) return 'Docker';
+    if (process.platform === 'win32' || process.platform === 'darwin') return 'Local';
+    return 'Panel';
+}
+
+function readNum(file) {
+    try {
+        const v = fs.readFileSync(file, 'utf8').trim();
+        return /^\d+$/.test(v) ? Number(v) : null;
+    } catch (_) { return null; }
+}
+
+/** Memory in use vs the container limit when there is one, otherwise the whole machine. */
+function memory() {
+    const limit = readNum('/sys/fs/cgroup/memory.max') || readNum('/sys/fs/cgroup/memory/memory.limit_in_bytes');
+    const used = readNum('/sys/fs/cgroup/memory.current') || readNum('/sys/fs/cgroup/memory/memory.usage_in_bytes');
+    const machine = os.totalmem();
+    if (limit && used && limit < machine) return { used, total: limit };
+    return { used: machine - os.freemem(), total: machine };
+}
+
+function ramBar() {
+    const { used, total } = memory();
+    const pct = Math.max(0, Math.min(100, Math.round((used / total) * 100)));
+    const filled = Math.round(pct / 10);
+    return `[${'█'.repeat(filled)}${'░'.repeat(10 - filled)}] ${pct}%`;
+}
+
+function speedMs(m) {
+    const ts = Number(m.raw && m.raw.messageTimestamp);
+    if (ts) {
+        const d = Date.now() - ts * 1000;
+        if (d >= 0 && d < 60000) return d;
+    }
+    return Math.max(1, Math.round(Number(process.hrtime.bigint() - (m._t0 || process.hrtime.bigint())) / 1e6));
+}
+
+function version() {
+    try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version || '1.0.0'; }
+    catch (_) { return '1.0.0'; }
+}
+
+function ownerLabel(sock) {
+    const n = config.owners[0] || jidNum(sock.user && sock.user.id);
+    return n ? `+${n}` : 'Unknown';
+}
+
+function clock() {
+    try {
+        const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+            timeZone: config.timezone, weekday: 'short', day: 'numeric', month: 'short',
+            year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+        }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+        return `${parts.weekday}, ${parts.day} ${parts.month} ${parts.year}, ${parts.hour}:${parts.minute}`;
+    } catch (_) { return localTime(); }
+}
+
+/* ------------------------------------------------------------------ */
+/* menu building                                                      */
+/* ------------------------------------------------------------------ */
 
 /** Reads the live command registry, so any new plugin shows up automatically. */
 function buildCategories() {
@@ -26,6 +112,34 @@ function buildCategories() {
         .map(([key, v]) => ({ key, title: v.title, items: v.items.sort((a, b) => a.pattern.localeCompare(b.pattern)) }));
 }
 
+const pluginCount = () => new Set(listCommands().map((c) => c.filename).filter(Boolean)).size;
+
+function header(sock, m, total) {
+    return [
+        `${DECOR}`,
+        SEP,
+        `┃ 🧑‍💻 *Owner:* ${ownerLabel(sock)}`,
+        `┃ 🛠️ *Prefix:* ${config.prefixes[0] || 'none'}`,
+        `┃ 👥 *User:* ${m.pushName || 'User'}`,
+        `┃ 💾 *Host:* ${hostName()}`,
+        `┃ ⚡ *Speed:* ${speedMs(m)}ms`,
+        `┃ 💿 *Ram:* ${ramBar()}`,
+        `┃`,
+        `┃ 💻 *Version:* ${version()}`,
+        `┃ 🛡️ *Mode:* ${config.mode}`,
+        `┃ 🕐 *Time:* ${clock()}`,
+        `┃ 🌐 *Timezone:* ${config.timezone}`,
+        `┃ ⏱️ *Uptime:* ${runtime(process.uptime())}`,
+        `┃ 🧩 *Plugins:* ${pluginCount()}`,
+        `┃ 📦 *Commands:* ${total}`,
+        `┃ 🥤 *Developer:* ${DEVELOPER}`,
+        SEP,
+    ].join('\n');
+}
+
+const section = (icon, title, lines) =>
+    `${DECOR} ${icon} *${title.toUpperCase()}*\n${SEP}\n${lines.join('\n')}\n${SEP}`;
+
 cmd({
     pattern: 'menu',
     name: 'menu',
@@ -34,54 +148,45 @@ cmd({
     desc: 'Show all commands (auto-generated)',
     filename: __filename
 }, async (sock, m) => {
+    m._t0 = process.hrtime.bigint();
     const p = m.prefix;
     const cats = buildCategories();
     const query = (m.args[0] || '').toLowerCase();
 
-    // .menu <command>  → command details
     if (query) {
+        // .menu <command>  → command details
         const c = findCommand(query);
         if (c) {
             return m.reply(
-                `╭──〔 *${p}${c.pattern}* 〕\n` +
-                `│ 📝 ${c.desc}\n` +
-                `│ 📂 Category: ${c.category}\n` +
-                (c.alias.length ? `│ 🔁 Alias: ${c.alias.map((a) => p + a).join(', ')}\n` : '') +
-                `│ 🔒 Access: ${c.owner ? 'Owner' : c.admin ? 'Group admins' : c.group ? 'Groups' : 'Everyone'}\n` +
-                `╰──────────⬣`
+                `${DECOR} *${p}${c.pattern}*\n${SEP}\n` +
+                `┃ 📝 *Info:* ${c.desc}\n` +
+                `┃ 📂 *Category:* ${c.category}\n` +
+                (c.alias.length ? `┃ 🔁 *Alias:* ${c.alias.map((a) => p + a).join(', ')}\n` : '') +
+                `┃ 🔒 *Access:* ${c.owner ? 'Owner' : c.admin ? 'Group admins' : c.group ? 'Groups' : 'Everyone'}\n` +
+                SEP
             );
         }
         // .menu <category>
         const cat = cats.find((x) => x.key === query);
         if (cat) {
-            return m.reply(
-                `╭──〔 ${ICONS[cat.key] || ICONS.other} *${cat.title.toUpperCase()}* 〕\n` +
-                cat.items.map((c) => `│ ◦ ${p}${c.pattern}`).join('\n') +
-                `\n╰──────────⬣`
-            );
+            return m.reply(section(ICONS[cat.key] || ICONS.other, cat.title, cat.items.map((c) => `┃ ◦ ${p}${c.pattern}`)));
         }
     }
 
     const total = cats.reduce((n, c) => n + c.items.length, 0);
-    const mem = process.memoryUsage().rss;
 
-    let text =
-        `╭━━━〔 *${config.botName}* 〕━━━⬣\n` +
-        `┃ 👋 Hello, *${m.pushName || 'User'}*\n` +
-        `┃ 🔰 Prefix : ${config.prefixes[0] || 'none'}\n` +
-        `┃ 🌐 Mode : ${config.mode}\n` +
-        `┃ ⏱️ Uptime : ${runtime(process.uptime())}\n` +
-        `┃ 💾 RAM : ${formatBytes(mem)}\n` +
-        `┃ 📦 Commands : ${total}\n` +
-        `┃ 🕒 Time : ${localTime()}\n` +
-        `╰━━━━━━━━━━━━━━━━⬣\n`;
-
+    const blocks = [header(sock, m, total)];
     for (const c of cats) {
-        text += `\n╭──〔 ${ICONS[c.key] || ICONS.other} *${c.title.toUpperCase()}* 〕\n`;
-        text += c.items.map((x) => `│ ◦ ${p}${x.pattern}`).join('\n');
-        text += `\n╰──────────⬣\n`;
+        blocks.push(section(ICONS[c.key] || ICONS.other, c.title, c.items.map((x) => `┃ ◦ ${p}${x.pattern}`)));
     }
-    text += `\n_Tip: ${p}menu <command> for details_\n> *${config.botName}*`;
+    blocks.push(`_Tip: ${p}menu <command> for details_\n> *${config.botName}*`);
 
-    await m.reply(text);
+    const caption = blocks.join('\n\n');
+
+    // main menu goes out as an image with the menu as its caption; falls back to plain text
+    try {
+        await sock.sendMessage(m.chat, { image: { url: MENU_IMAGE }, caption }, { quoted: m.raw });
+    } catch (_) {
+        await m.reply(caption);
+    }
 });
