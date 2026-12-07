@@ -14,6 +14,7 @@ const { runtime, localTime, jidNum } = require('../lib/utils');
 const DECOR = '❍';
 const SEP = '──────────────━⊷';
 const DEVELOPER = 'Dev popkid';
+const MENU_IMAGE = process.env.MENU_IMAGE || 'https://i.ibb.co/qM43PgdX/file-00000000bfd482119e2aec4e1f4e0d38.png';
 
 const ORDER = ['general', 'owner', 'group', 'download', 'tools', 'fun'];
 const ICONS = {
@@ -177,5 +178,12 @@ cmd({
     }
     blocks.push(`> *${config.botName}*`);
 
-    await m.reply(blocks.join('\n\n'));
+    const caption = blocks.join('\n\n');
+
+    // main menu goes out as an image with the menu as its caption; falls back to plain text
+    try {
+        await sock.sendMessage(m.chat, { image: { url: MENU_IMAGE }, caption }, { quoted: m.raw });
+    } catch (_) {
+        await m.reply(caption);
+    }
 });
