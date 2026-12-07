@@ -14,7 +14,6 @@ const { runtime, localTime, jidNum } = require('../lib/utils');
 const DECOR = '❍';
 const SEP = '──────────────━⊷';
 const DEVELOPER = 'Dev popkid';
-const MENU_IMAGE = process.env.MENU_IMAGE || 'https://i.ibb.co/qM43PgdX/file-00000000bfd482119e2aec4e1f4e0d38.png';
 
 const ORDER = ['general', 'owner', 'group', 'download', 'tools', 'fun'];
 const ICONS = {
@@ -112,8 +111,6 @@ function buildCategories() {
         .map(([key, v]) => ({ key, title: v.title, items: v.items.sort((a, b) => a.pattern.localeCompare(b.pattern)) }));
 }
 
-const pluginCount = () => new Set(listCommands().map((c) => c.filename).filter(Boolean)).size;
-
 function header(sock, m, total) {
     return [
         `${DECOR}`,
@@ -130,7 +127,6 @@ function header(sock, m, total) {
         `┃ 🕐 *Time:* ${clock()}`,
         `┃ 🌐 *Timezone:* ${config.timezone}`,
         `┃ ⏱️ *Uptime:* ${runtime(process.uptime())}`,
-        `┃ 🧩 *Plugins:* ${pluginCount()}`,
         `┃ 📦 *Commands:* ${total}`,
         `┃ 🥤 *Developer:* ${DEVELOPER}`,
         SEP,
@@ -179,14 +175,7 @@ cmd({
     for (const c of cats) {
         blocks.push(section(ICONS[c.key] || ICONS.other, c.title, c.items.map((x) => `┃ ◦ ${p}${x.pattern}`)));
     }
-    blocks.push(`_Tip: ${p}menu <command> for details_\n> *${config.botName}*`);
+    blocks.push(`> *${config.botName}*`);
 
-    const caption = blocks.join('\n\n');
-
-    // main menu goes out as an image with the menu as its caption; falls back to plain text
-    try {
-        await sock.sendMessage(m.chat, { image: { url: MENU_IMAGE }, caption }, { quoted: m.raw });
-    } catch (_) {
-        await m.reply(caption);
-    }
+    await m.reply(blocks.join('\n\n'));
 });
