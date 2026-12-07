@@ -1,0 +1,15 @@
+{
+  "name": "POPKID MD",
+  "description": "POPKID MD WhatsApp bot",
+  "keywords": ["whatsapp", "bot", "baileys"],
+  "stack": "heroku-24",
+  "env": {
+    "SESSION_ID": { "description": "Session ID from the POPKID MD pairing site (POPKID-MD;;;...)", "required": true },
+    "OWNER_NUMBER": { "description": "Owner number with country code, digits only", "required": true },
+    "PREFIX": { "value": "." },
+    "MODE": { "value": "public" },
+    "BOT_NAME": { "value": "POPKID MD" },
+    "TIMEZONE": { "value": "Africa/Nairobi" }
+  },
+  "buildpacks": [{ "url": "heroku/nodejs" }]
+}
