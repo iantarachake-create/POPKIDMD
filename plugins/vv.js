@@ -1,5 +1,3 @@
-'use strict';
-
 const { cmd } = require('../arslan');
 const { loadBaileys } = require('../lib/baileys');
 const { unwrap, getType } = require('../lib/serialize');
@@ -7,6 +5,13 @@ const handler = require('../lib/handler');
 const { log, baileysLogger } = require('../lib/logger');
 
 const KINDS = { imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio' };
+
+function hasDownloadableMedia(msg) {
+    const type = getType(msg || {});
+    if (!KINDS[type]) return false;
+    const c = msg[type];
+    return !!(c && c.mediaKey && (c.url || c.directPath));
+}
 
 cmd({
     pattern: 'vv',
@@ -20,37 +25,50 @@ cmd({
     const q = m.quoted;
     if (!q) return m.reply(`Reply to a view-once message with ${m.prefix}vv`);
 
-    // prefer the full original message the bot saw, fall back to the quoted copy
-    let msg = null;
+    const candidates = [];
+
     try {
         const cached = await handler.getMessage({ id: q.id });
-        if (cached) msg = unwrap(cached);
-    } catch (_) { /* use the quoted copy */ }
-    if (!msg || !KINDS[getType(msg)]) msg = q.message;
+        if (cached) candidates.push(unwrap(cached));
+    } catch (_) { /* ignore cache lookup error */ }
 
+    if (q.raw?.message) candidates.push(unwrap(q.raw.message));
+    if (q.message) candidates.push(unwrap(q.message));
+
+    const quotedFromRaw = m.raw?.message?.extendedTextMessage?.contextInfo?.quotedMessage
+        || m.raw?.message?.viewOnceMessage?.message
+        || m.raw?.message?.viewOnceMessageV2?.message
+        || m.raw?.message?.viewOnceMessageV2Extension?.message;
+    if (quotedFromRaw) candidates.push(unwrap(quotedFromRaw));
+
+    const msg = candidates.find(hasDownloadableMedia) || candidates.find((c) => KINDS[getType(c || {})]) || q.message;
     const type = getType(msg || {});
     const kind = KINDS[type];
     if (!kind) return m.reply('That is not a photo, video or voice note.');
+
     const content = msg[type];
+    const hasMedia = hasDownloadableMedia(msg);
 
     let buffer;
     let reason = '';
-    const hasMedia = !!(content && content.mediaKey && (content.url || content.directPath));
     try {
         const B = await loadBaileys();
         buffer = await B.downloadMediaMessage(
-            { key: q.key, message: msg }, 'buffer', {},
+            { key: q.key, message: msg },
+            'buffer',
+            {},
             { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage }
         );
     } catch (e) {
         reason = String((e && e.message) || e).slice(0, 120);
         log.warn(`vv failed: ${reason} | has media keys: ${hasMedia} | fields: ${Object.keys(content || {}).join(',')}`);
     }
+
     if (!buffer) {
         return m.reply(
             hasMedia
                 ? `Couldn't open it (${reason || 'download failed'}).`
-                : "Couldn't open it. WhatsApp did not send the media with this message."
+                : "Couldn't open it. WhatsApp did not include media keys or a URL with this message, and it wasn't found in the bot's message cache."
         );
     }
 
