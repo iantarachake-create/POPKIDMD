@@ -4,6 +4,7 @@ const { cmd } = require('../arslan');
 const { loadBaileys } = require('../lib/baileys');
 const { unwrap, getType } = require('../lib/serialize');
 const handler = require('../lib/handler');
+const { log, baileysLogger } = require('../lib/logger');
 
 const KINDS = { imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio' };
 
@@ -33,14 +34,25 @@ cmd({
     const content = msg[type];
 
     let buffer;
+    let reason = '';
+    const hasMedia = !!(content && content.mediaKey && (content.url || content.directPath));
     try {
         const B = await loadBaileys();
         buffer = await B.downloadMediaMessage(
             { key: q.key, message: msg }, 'buffer', {},
-            { reuploadRequest: sock.updateMediaMessage }
+            { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage }
         );
-    } catch (_) { /* handled below */ }
-    if (!buffer) return m.reply("Couldn't open it. The bot has to be online when it arrives, and the media can expire.");
+    } catch (e) {
+        reason = String((e && e.message) || e).slice(0, 120);
+        log.warn(`vv failed: ${reason} | has media keys: ${hasMedia} | fields: ${Object.keys(content || {}).join(',')}`);
+    }
+    if (!buffer) {
+        return m.reply(
+            hasMedia
+                ? `Couldn't open it (${reason || 'download failed'}).`
+                : "Couldn't open it. WhatsApp did not send the media with this message."
+        );
+    }
 
     const caption = content.caption || '';
     if (kind === 'image') return sock.sendMessage(m.chat, { image: buffer, caption }, { quoted: m.raw });
