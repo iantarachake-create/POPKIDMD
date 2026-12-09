@@ -16,6 +16,9 @@
     "pino": "^9.6.0",
     "sharp": "^0.34.0"
   },
+  "optionalDependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
   "engines": {
     "node": ">=20"
   },
