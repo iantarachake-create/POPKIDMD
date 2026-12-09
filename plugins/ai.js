@@ -1,7 +1,7 @@
 'use strict';
 
 const { cmd } = require('../arslan');
-const { getAI } = require('../lib/toxicapi');
+const { getAI } = require('../lib/popkidapi');
 
 cmd({
     pattern: 'ai',
