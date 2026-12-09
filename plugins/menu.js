@@ -18,7 +18,7 @@ const MENU_IMAGE = process.env.MENU_IMAGE || 'https://i.ibb.co/qM43PgdX/file-000
 
 const ORDER = ['general', 'owner', 'group', 'download', 'tools', 'fun'];
 const ICONS = {
-    general: '⚙️', owner: '👑', group: '👥', tools: '🧰', fun: '🎮',
+    general: '⚙️', owner: '👑', group: '👥', tools: '🧰', fun: '🎮', logo: '🎨',
     download: '📥', downloader: '📥', search: '🔎', ai: '🤖', media: '🎞️',
     converter: '🔄', games: '🕹️', other: '📁'
 };
