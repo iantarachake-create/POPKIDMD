@@ -1,114 +1,146 @@
 'use strict';
 
-// retrieve — save a view-once photo / video / voice note to your own DM, with sender info.
-//   Reply to a view-once message with:
-//     .retrieve        → sent privately to your own DM (default)
-//     .retrieve here   → sent back in the same chat
+const config = require('./config');
+const { findCommand } = require('./commands');
+const { serialize } = require('./serialize');
+const { log } = require('./logger');
+const autos = require('./autos');
+const antidelete = require('./antidelete');
+const presence = require('./presence');
+const { jidNum } = require('./utils');
 
-const { cmd } = require('../arslan');
-const { loadBaileys } = require('../lib/baileys');
-const { baileysLogger } = require('../lib/logger');
-const { unwrap, getType } = require('../lib/serialize');
-const { normJid, jidNum } = require('../lib/utils');
+/* ---------- message cache (Baileys getMessage for retries) ---------- */
+const msgStore = new Map();
+const MAX_STORE = 1000;
+function remember(raw) {
+  if (!raw || !raw.key || !raw.key.id || !raw.message) return;
+  msgStore.set(raw.key.id, raw.message);
+  if (msgStore.size > MAX_STORE) msgStore.delete(msgStore.keys().next().value);
+}
+const getMessage = async (key) => msgStore.get(key.id);
 
-const MEDIA = { imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio' };
-const hasKeys = (c) => !!(c && (c.mediaKey || c.directPath || c.url));
+/* ---------- group metadata cache ---------- */
+const groupCache = new Map();
+const GROUP_TTL = 60 * 1000;
 
-const box = (title, body) => {
-    const lines = String(body).split('\n').map((l) => (l.startsWith('│') ? l : `│ ${l}`)).join('\n');
-    return `╭─❏ 「 ${title} 」\n${lines}\n╰───────────────\n> ©𝐏𝐨𝐰𝐞𝐫𝐞𝐝 𝐁𝐲 𝐏𝐎𝐏𝐊𝐈𝐃 𝐌𝐃`;
+async function getGroup(sock, jid, force = false) {
+  const hit = groupCache.get(jid);
+  if (!force && hit && Date.now() - hit.at < GROUP_TTL) return hit.data;
+  const data = await sock.groupMetadata(jid);
+  groupCache.set(jid, { data, at: Date.now() });
+  return data;
+}
+const cachedGroupMetadata = async (jid) => {
+  const hit = groupCache.get(jid);
+  return hit ? hit.data : undefined;
 };
+const invalidateGroup = (jid) => groupCache.delete(jid);
 
-/** Find the media part: live quote first, then the bot's own message cache (full keys). */
-async function findMedia(m) {
-    const sources = [];
-    if (m.quoted && m.quoted.message) sources.push(m.quoted.message);
-    try {
-        const cached = await require('../lib/handler').getMessage({ id: m.quoted && m.quoted.id });
-        if (cached) sources.push(cached);
-    } catch (_) { /* cache unavailable */ }
-
-    for (const msg of sources) {
-        const inner = unwrap(msg);
-        const type = getType(inner);
-        if (MEDIA[type] && hasKeys(inner[type])) {
-            return { kind: MEDIA[type], content: inner[type], inner };
-        }
-    }
-    return null;
+/* ---------- permission helpers ---------- */
+function ownerNumbers(sock) {
+  const set = new Set(config.owners);
+  for (const j of [sock.user && sock.user.id, sock.user && sock.user.lid]) if (j) set.add(jidNum(j));
+  return set;
 }
 
-async function download(sock, found, m) {
-    const B = await loadBaileys();
-    try {
-        const stream = await B.downloadContentFromMessage(found.content, found.kind);
-        const chunks = [];
-        for await (const c of stream) chunks.push(c);
-        const buf = Buffer.concat(chunks);
-        if (buf.length) return buf;
-    } catch (_) { /* fall through */ }
-
-    return B.downloadMediaMessage(
-        { key: m.quoted.key, message: found.inner },
-        'buffer',
-        {},
-        { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage }
-    );
+function isAdminOf(participants, jids) {
+  const nums = jids.filter(Boolean).map(jidNum);
+  return participants.some((p) => {
+    if (!p.admin) return false;
+    return [p.id, p.lid, p.phoneNumber, p.jid].some((x) => x && nums.includes(jidNum(x)));
+  });
 }
 
-cmd({
-    pattern: 'retrieve',
-    name: 'retrieve',
-    alias: ['rvo', 'getvo'],
-    category: 'Tools',
-    desc: 'Save a view-once message to your DM (reply to it). Add "here" to send in the chat',
-    owner: true,
-    filename: __filename
-}, async (sock, m) => {
-    if (!m.quoted) {
-        return m.reply(box('RETRIEVE', `Reply to a view-once message first.\n│ ${m.prefix}retrieve → your DM\n│ ${m.prefix}retrieve here → this chat`));
-    }
+/* ---------- main handler ---------- */
+async function processOne(sock, raw) {
+  if (!raw || !raw.message || !raw.key) return;
+  remember(raw);
 
-    await m.react('⌛').catch(() => {});
-    const fail = async (text) => {
-        await m.react('❌').catch(() => {});
-        return m.reply(box('RETRIEVE', text));
-    };
+  const chat = raw.key.remoteJid;
+  if (!chat) return;
 
-    const found = await findMedia(m);
-    if (!found) {
-        return fail("That's not a view-once message, or WhatsApp already stripped the media.\n│ Reply directly to the view-once message.");
-    }
+  if (chat === 'status@broadcast') return; // handled by lib/autos.js
+  if (chat.endsWith('@newsletter') || chat.endsWith('@broadcast')) return;
 
-    let buffer;
+  const m = serialize(sock, raw);
+  if (!m || !m.body) return;
+
+  // find prefix
+  let prefix = null;
+  for (const p of config.prefixes) {
+    if (m.body.startsWith(p)) { prefix = p; break; }
+  }
+  if (prefix === null) return;
+
+  const rest = m.body.slice(prefix.length).trimStart();
+  const match = rest.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+  if (!match) return;
+
+  const name = match[1].toLowerCase();
+  const command = findCommand(name);
+  if (!command) return;
+
+  m.prefix = prefix;
+  m.command = name;
+  m.text = (match[2] || '').trim();
+  m.q = m.text;
+  m.args = m.text ? m.text.split(/\s+/) : [];
+
+  const owners = ownerNumbers(sock);
+  m.isOwner = m.fromMe || [m.sender, m.senderAlt].filter(Boolean).some((j) => owners.has(jidNum(j)));
+
+  if (config.autoRead) sock.readMessages([raw.key]).catch(() => {});
+
+  if (config.mode === 'private' && !m.isOwner) return;
+  if (command.owner && !m.isOwner) return m.reply('❌ This command is for the *owner* only.');
+  if (command.group && !m.isGroup) return m.reply('❌ This command only works in *groups*.');
+  if (command.private && m.isGroup) return m.reply('❌ This command only works in *private chat*.');
+
+  if (m.isGroup && (command.group || command.admin || command.botAdmin)) {
     try {
-        buffer = await download(sock, found, m);
+      const meta = await getGroup(sock, m.chat);
+      m.groupMetadata = meta;
+      m.participants = meta.participants || [];
+      m.isAdmin = isAdminOf(m.participants, [m.sender, m.senderAlt]);
+      m.isBotAdmin = isAdminOf(m.participants, [sock.user && sock.user.id, sock.user && sock.user.lid]);
     } catch (e) {
-        return fail(`Couldn't download it. It may have expired.\n│ ${String(e.message || e).slice(0, 80)}`);
+      return m.reply(`❌ Could not read group info: ${e.message}`);
     }
-    if (!buffer || !buffer.length) return fail('The file came back empty — it has probably expired.');
+    if (command.admin && !m.isAdmin && !m.isOwner) return m.reply('❌ This command is for *group admins* only.');
+    if (command.botAdmin && !m.isBotAdmin) return m.reply('❌ I need to be a *group admin* to do that.');
+  }
 
-    const here = (m.args[0] || '').toLowerCase() === 'here';
-    const dest = here ? m.chat : normJid(sock.user.id);
-    const sender = m.quoted.sender || '';
-    const mentions = sender ? [sender] : [];
-    const caption = box(
-        'VIEW ONCE RETRIEVED',
-        `Sender: @${jidNum(sender) || 'Unknown'}\n│ 📍 Chat: ${m.isGroup ? 'Group' : 'DM'}\n│ \n│ Saved before it could disappear.`
-    );
-    const c = found.content;
+  const ctx = {
+    args: m.args,
+    text: m.text,
+    prefix,
+    command: name,
+    isOwner: m.isOwner,
+    isGroup: m.isGroup,
+    isAdmin: m.isAdmin,
+    isBotAdmin: m.isBotAdmin,
+    participants: m.participants,
+    groupMetadata: m.groupMetadata,
+  };
 
-    try {
-        if (found.kind === 'image') {
-            await sock.sendMessage(dest, { image: buffer, caption, mentions, mimetype: c.mimetype || 'image/jpeg' });
-        } else if (found.kind === 'video') {
-            await sock.sendMessage(dest, { video: buffer, caption, mentions, mimetype: c.mimetype || 'video/mp4' });
-        } else {
-            await sock.sendMessage(dest, { audio: buffer, ptt: c.ptt !== false, mimetype: c.mimetype || 'audio/ogg; codecs=opus' });
-            await sock.sendMessage(dest, { text: caption, mentions });
-        }
-        await m.react('✅').catch(() => {});
-    } catch (e) {
-        await fail(`Could not send it.\n│ ${String(e.message || e).slice(0, 80)}`);
-    }
-});
+  try {
+    await command.handler(sock, m, ctx);
+  } catch (e) {
+    log.error(`Command "${name}" failed:`, e);
+    await m.reply(`❌ Error: ${e.message || e}`).catch(() => {});
+  }
+}
+
+function handleMessages(sock, { messages, type }) {
+  for (const raw of messages) {
+    autos.onMessage(sock, raw);              // status view/react + channel react
+    antidelete.onMessage(sock, raw, type);   // remember messages / recover deleted ones
+    presence.onMessage(sock, raw, type);     // auto read + typing / recording presence
+  }
+  if (type !== 'notify') return;
+  for (const raw of messages) {
+    processOne(sock, raw).catch((e) => log.error('Handler error:', e));
+  }
+}
+
+module.exports = { handleMessages, getMessage, cachedGroupMetadata, invalidateGroup, getGroup };
