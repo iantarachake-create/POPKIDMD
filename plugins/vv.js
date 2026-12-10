@@ -24,7 +24,7 @@ cmd({
     } catch (e) {
         await m.react('❌').catch(() => {});
         if (e.message === 'STRIPPED') {
-            return m.reply('❌ WhatsApp already stripped the media from this one, so there is nothing to download.\n\nTip: reply to it as soon as it arrives, before it is opened and expires.');
+            return m.reply("❌ I can't save this one — I never saw it arrive, so I don't have its media key.\n\nWhatsApp hides the media in replies, so the bot must be online *when the view-once is received*. Anything sent while the bot was offline (or before this update) can't be recovered.");
         }
         if (e.message === 'EMPTY') return m.reply("❌ Couldn't download it — the file came back empty.");
         return m.reply(`❌ Couldn't download it — WhatsApp has probably already removed it.\n\n_${String(e.message).slice(0, 120)}_`);
