@@ -1,7 +1,8 @@
 'use strict';
 
 const { cmd } = require('../arslan');
-const { resolveYoutubeAudio, mediaBuffer } = require('../lib/ytdl');
+const { resolveYoutubeAudio, mediaBuffer, verifyLink } = require('../lib/ytdl');
+const { nyxPlay } = require('../lib/nyxApi');
 
 const MAX_BYTES = 100 * 1024 * 1024;
 
@@ -22,7 +23,12 @@ cmd({
 
     let media;
     try {
-        media = await resolveYoutubeAudio(query);
+        try {
+            media = await nyxPlay(query);
+            await verifyLink(media.link);
+        } catch (_) {
+            media = await resolveYoutubeAudio(query);
+        }
     } catch (e) {
         await m.react('❌').catch(() => {});
         return m.reply(`❌ Could not find or fetch that song.\n\n_${String(e.message).slice(0, 300)}_`);
