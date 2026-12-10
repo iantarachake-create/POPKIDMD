@@ -22,6 +22,89 @@ function fmtSize(bytes) {
     return `${(bytes / Math.pow(1024, i)).toFixed(2)} ${s[i]}`;
 }
 
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+
+const errText = (e) => {
+    const c = e && e.cause;
+    const why = c && (c.code || c.message);
+    return `${(e && e.message) || e}${why ? ` (${why})` : ''}`;
+};
+
+async function post(url, form) {
+    return fetch(url, {
+        method: 'POST',
+        body: form,
+        headers: { 'User-Agent': UA },
+        signal: AbortSignal.timeout(60000)
+    });
+}
+
+// Hosts are tried in order; the first one that works wins.
+const HOSTS = [
+    {
+        name: 'Catbox',
+        permanent: true,
+        async up(buff, mime, filename) {
+            const form = new FormData();
+            form.append('reqtype', 'fileupload');
+            form.append('fileToUpload', new Blob([buff], { type: mime }), filename);
+            const text = (await (await post('https://catbox.moe/user/api.php', form)).text()).trim();
+            if (!text.startsWith('https://files.catbox.moe/')) throw new Error(text.slice(0, 120));
+            return text;
+        }
+    },
+    {
+        name: 'Litterbox',
+        permanent: false,
+        async up(buff, mime, filename) {
+            const form = new FormData();
+            form.append('reqtype', 'fileupload');
+            form.append('time', '72h');
+            form.append('fileToUpload', new Blob([buff], { type: mime }), filename);
+            const text = (await (await post('https://litterbox.catbox.moe/resources/internals/api.php', form)).text()).trim();
+            if (!text.startsWith('https://litter.catbox.moe/')) throw new Error(text.slice(0, 120));
+            return text;
+        }
+    },
+    {
+        name: 'Uguu',
+        permanent: false,
+        async up(buff, mime, filename) {
+            const form = new FormData();
+            form.append('files[]', new Blob([buff], { type: mime }), filename);
+            const data = await (await post('https://uguu.se/upload', form)).json();
+            const link = data && data.files && data.files[0] && data.files[0].url;
+            if (!link) throw new Error('no link returned');
+            return link;
+        }
+    },
+    {
+        name: 'Tmpfiles',
+        permanent: false,
+        async up(buff, mime, filename) {
+            const form = new FormData();
+            form.append('file', new Blob([buff], { type: mime }), filename);
+            const data = await (await post('https://tmpfiles.org/api/v1/upload', form)).json();
+            const link = data && data.data && data.data.url;
+            if (!link) throw new Error('no link returned');
+            return link.replace('tmpfiles.org/', 'tmpfiles.org/dl/');
+        }
+    }
+];
+
+async function uploadAny(buff, mime, filename) {
+    const errors = [];
+    for (const host of HOSTS) {
+        try {
+            const url = await host.up(buff, mime, filename);
+            return { url, permanent: host.permanent, host: host.name };
+        } catch (e) {
+            errors.push(`${host.name}: ${errText(e)}`);
+        }
+    }
+    throw new Error(errors.join(' | '));
+}
+
 /** Find the media: the message itself first, then the replied-to message. */
 function findMedia(m) {
     if (KINDS[m.type]) {
@@ -77,52 +160,11 @@ cmd({
 
         await m.reply(`⏳ Uploading ${filename} (${size}) to Catbox...`);
 
-        let url = null;
-        let permanent = true;
+        const result = await uploadAny(buff, mime, filename);
+        const url = result.url;
+        const permanent = result.permanent;
 
-        try {
-            const form = new FormData();
-            form.append('reqtype', 'fileupload');
-            form.append('fileToUpload', new Blob([buff], { type: mime }), filename);
-
-            const res = await fetch('https://catbox.moe/user/api.php', {
-                method: 'POST',
-                body: form,
-                headers: { 'User-Agent': 'ToxicMD/1.0' }
-            });
-
-            const text = (await res.text()).trim();
-            if (text.startsWith('https://files.catbox.moe/')) {
-                url = text;
-            } else {
-                throw new Error(`Catbox error: ${text}`);
-            }
-        } catch (primaryErr) {
-            try {
-                const fallbackForm = new FormData();
-                fallbackForm.append('reqtype', 'fileupload');
-                fallbackForm.append('time', '72h');
-                fallbackForm.append('fileToUpload', new Blob([buff], { type: mime }), filename);
-
-                const fallbackRes = await fetch('https://litterbox.catbox.moe/resources/internals/api.php', {
-                    method: 'POST',
-                    body: fallbackForm,
-                    headers: { 'User-Agent': 'ToxicMD/1.0' }
-                });
-
-                const fallbackText = (await fallbackRes.text()).trim();
-                if (fallbackText.startsWith('https://litter.catbox.moe/')) {
-                    url = fallbackText;
-                    permanent = false;
-                } else {
-                    throw new Error(`Litterbox error: ${fallbackText}`);
-                }
-            } catch (fallbackErr) {
-                throw primaryErr;
-            }
-        }
-
-        await m.reply(`✅ *Upload complete!*\n\n🔗 ${url}\n💾 ${size}\n\n${permanent ? '_Permanent link — never expires._' : '_Temporary link — expires in 72 hours (Catbox blocked this upload, used fallback host)._'}`);
+        await m.reply(`✅ *Upload complete!*\n\n🔗 ${url}\n💾 ${size}\n\n${permanent ? '_Permanent link — never expires._' : `_Temporary link — it will expire (Catbox was unreachable, used ${result.host})._`}`);
         await m.react('✅').catch(() => {});
     } catch (err) {
         await m.react('❌').catch(() => {});
