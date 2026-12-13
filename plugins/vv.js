@@ -4,6 +4,7 @@
 
 const { cmd } = require('../arslan');
 const { loadBaileys } = require('../lib/baileys');
+const antiviewonce = require('../lib/antiviewonce');
 
 const box = (title, body) => {
     const lines = String(body).split('\n').map((l) => (l.startsWith('│') ? l : `│ ${l}`)).join('\n');
@@ -68,14 +69,29 @@ cmd({
     };
 
     try {
+        let buffer = null;
+        let usedKind = null;
+        let usedMedia = null;
+
+        // 0) copy saved on arrival by .antiviewonce (WhatsApp strips the keys from quoted view-once)
+        const saved = antiviewonce.get(m.quoted.id);
+        if (saved) {
+            buffer = saved.buffer;
+            usedKind = saved.kind;
+            usedMedia = { mimetype: saved.mimetype, ptt: saved.ptt };
+        }
+
         // 1) the quoted message exactly as WhatsApp sent it (contextInfo)
         const ctx = m.message && m.message[m.type] && m.message[m.type].contextInfo;
         const rawQuoted = (ctx && ctx.quotedMessage) || null;
 
-        let { kind: usedKind, media: usedMedia } = pick(rawQuoted);
-        let buffer = null;
+        if (!buffer) {
+            const first = pick(rawQuoted);
+            usedKind = first.kind;
+            usedMedia = first.media;
+        }
 
-        if (usedMedia && hasKeys(usedMedia)) {
+        if (!buffer && usedMedia && hasKeys(usedMedia)) {
             try { buffer = await download(usedMedia, usedKind); } catch (e) { /* try fallback */ }
         }
 
