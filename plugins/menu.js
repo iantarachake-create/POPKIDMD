@@ -14,7 +14,7 @@ const { runtime, localTime, jidNum } = require('../lib/utils');
 const DECOR = '❍';
 const SEP = '──────────────━⊷';
 const DEVELOPER = 'Dev popkid';
-const MENU_IMAGE = process.env.MENU_IMAGE || 'https://i.ibb.co/qM43PgdX/file-00000000bfd482119e2aec4e1f4e0d38.png';
+const MENU_IMAGE = process.env.MENU_IMAGE || 'https://i.ibb.co/HDp2DPW7/file-0000000080288211877e7caa0f099fdf.png';
 
 const ORDER = ['general', 'owner', 'group', 'download', 'tools', 'fun'];
 const ICONS = {
