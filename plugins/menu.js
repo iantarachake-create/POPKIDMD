@@ -16,7 +16,7 @@ const SEP = '──────────────━⊷';
 const DEVELOPER = 'Dev popkid';
 // menu picture: popkid.jpg in the root of the GitHub repo
 const LOCAL_IMAGE = path.join(__dirname, '..', 'popkid.jpg');
-const GITHUB_IMAGE = 'https://raw.githubusercontent.com/iantarachake-create/POPKIDMD/main/popkid.jpg';
+const GITHUB_IMAGE = 'https://raw.githubusercontent.com/iantarachake-create/POPKIDMD/main/popkid.png';
 const BACKUP_IMAGE = 'https://i.ibb.co/HDp2DPW7/file-0000000080288211877e7caa0f099fdf.png';
 
 /** Tried in order: MENU_IMAGE env, local popkid.jpg, popkid.jpg on GitHub, old picture. */
