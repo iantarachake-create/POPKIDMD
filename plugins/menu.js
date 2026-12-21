@@ -14,7 +14,19 @@ const { runtime, localTime, jidNum } = require('../lib/utils');
 const DECOR = '❍';
 const SEP = '──────────────━⊷';
 const DEVELOPER = 'Dev popkid';
-const MENU_IMAGE = process.env.MENU_IMAGE || 'https://i.ibb.co/HDp2DPW7/file-0000000080288211877e7caa0f099fdf.png';
+// menu picture: popkid.jpg in the root of the GitHub repo
+const LOCAL_IMAGE = path.join(__dirname, '..', 'popkid.jpg');
+const GITHUB_IMAGE = 'https://raw.githubusercontent.com/iantarachake-create/POPKIDMD/main/popkid.jpg';
+const BACKUP_IMAGE = 'https://i.ibb.co/HDp2DPW7/file-0000000080288211877e7caa0f099fdf.png';
+
+/** Tried in order: MENU_IMAGE env, local popkid.jpg, popkid.jpg on GitHub, old picture. */
+function menuImages() {
+    const list = [];
+    if (process.env.MENU_IMAGE) list.push({ url: process.env.MENU_IMAGE });
+    if (fs.existsSync(LOCAL_IMAGE)) list.push({ url: LOCAL_IMAGE });
+    list.push({ url: GITHUB_IMAGE }, { url: BACKUP_IMAGE });
+    return list;
+}
 
 const ORDER = ['general', 'owner', 'group', 'download', 'tools', 'fun'];
 const ICONS = {
@@ -181,9 +193,10 @@ cmd({
     const caption = blocks.join('\n\n');
 
     // main menu goes out as an image with the menu as its caption; falls back to plain text
-    try {
-        await sock.sendMessage(m.chat, { image: { url: MENU_IMAGE }, caption }, { quoted: m.raw });
-    } catch (_) {
-        await m.reply(caption);
+    for (const image of menuImages()) {
+        try {
+            return await sock.sendMessage(m.chat, { image, caption }, { quoted: m.raw });
+        } catch (_) { /* try the next picture */ }
     }
+    await m.reply(caption);
 });
