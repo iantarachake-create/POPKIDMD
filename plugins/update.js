@@ -96,7 +96,32 @@ function ghHeaders(extra = {}) {
 /* GitHub                                                             */
 /* ------------------------------------------------------------------ */
 
+// No token: read the branch head from GitHub's git endpoint, which is outside the REST API's 60/hour limit.
+async function getPublicCommit() {
+  const get = (url) => fetch(url, { headers: { 'User-Agent': 'POPKID-MD-Updater' }, signal: AbortSignal.timeout(30000) });
+
+  const res = await get(`https://github.com/${REPO}.git/info/refs?service=git-upload-pack`);
+  if (!res.ok) throw new Error(`GitHub returned HTTP ${res.status}`);
+  const escaped = BRANCH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const found = (await res.text()).match(new RegExp(`([0-9a-f]{40}) refs/heads/${escaped}\\n`));
+  if (!found) throw new Error(`Branch "${BRANCH}" not found`);
+  const sha = found[1];
+
+  // commit title is only for the "What's New" line, so a failure here is fine
+  let message = 'Improvements and bug fixes.';
+  try {
+    const feed = await get(`https://github.com/${REPO}/commits/${sha}.atom`);
+    const title = feed.ok && (await feed.text()).match(/<entry>[\s\S]*?<title>\s*([\s\S]*?)\s*<\/title>/);
+    if (title) {
+      message = title[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+    }
+  } catch (_) { /* keep default */ }
+
+  return { sha, message, date: null };
+}
+
 async function getLatestCommit() {
+  if (!TOKEN) return getPublicCommit();
   const res = await fetch(`https://api.github.com/repos/${REPO}/commits/${encodeURIComponent(BRANCH)}`, {
     headers: ghHeaders(),
     signal: AbortSignal.timeout(30000),
@@ -113,7 +138,10 @@ async function getLatestCommit() {
 
 async function downloadUpdate(zipPath, sha) {
   // pin the download to the exact commit we just checked
-  const res = await fetch(`https://api.github.com/repos/${REPO}/zipball/${sha}`, {
+  const url = TOKEN
+    ? `https://api.github.com/repos/${REPO}/zipball/${sha}`
+    : `https://codeload.github.com/${REPO}/zip/${sha}`;
+  const res = await fetch(url, {
     headers: ghHeaders(),
     redirect: 'follow',
     signal: AbortSignal.timeout(180000),
