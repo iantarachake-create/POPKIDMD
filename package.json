@@ -15,7 +15,8 @@
     "dotenv": "^16.4.5",
     "node-fetch": "^2.7.0",
     "pino": "^9.6.0",
-    "sharp": "^0.34.0"
+    "sharp": "^0.34.0",
+    "yt-search": "^2.13.1"
   },
   "optionalDependencies": {
     "ffmpeg-static": "^5.2.0"
